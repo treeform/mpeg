@@ -156,32 +156,51 @@ proc plm_demux_get_duration*(self: ptr plm_demux_t, `type`: cint): float64 =
 
 proc plm_demux_seek*(self: ptr plm_demux_t, time: float64, `type`: cint,
     forceIntra: cint): ptr plm_packet_t =
-  var seekTime = time
+  ## Finds a timestamped packet at or before the requested playback time.
+  const MaxEstimates = 32
   if plm_demux_has_headers(self) == 0:
     return nil
-  let duration: float64 = plm_demux_get_duration(self, `type`)
-  let fileSize: int64 = int64(plm_buffer_get_size(self.buffer))
-  var byterate: int64 = int64(float64(fileSize) / duration)
-  var curTime: float64 = self.lastDecodedPts
-  var scanSpan: float64 = 1.0
-  if seekTime > duration:
-    seekTime = duration
-  elif seekTime < 0.0:
-    seekTime = 0.0
-  seekTime += self.startTime
-  for retry in 0 ..< 32:
+  let
+    duration = plm_demux_get_duration(self, `type`)
+    fileSize = int64(plm_buffer_get_size(self.buffer))
+    lastPosition = max(0'i64, fileSize - 256)
+  if duration < 0 or time != time:
+    return nil
+  let
+    target = self.startTime + clamp(time, 0.0, duration)
+    endTime = self.startTime + duration
+  var
+    seekTime = target
+    byterate = if duration > 0: float64(fileSize) / duration else: 0.0
+    curTime = self.lastDecodedPts
+    scanSpan = 1.0
+  for retry in 0 .. MaxEstimates:
     var foundPacketWithPts: cint = 0
     var foundPacketInRange: cint = 0
     var lastValidPacketStart: int64 = int64(-1)
     var firstPacketTime: float64 = PlmPacketInvalidTs
     let curPos: int64 = int64(plm_buffer_tell(self.buffer))
-    # Estimate byte offset and jump to it.
-    let offset: int64 = int64((seekTime - curTime - scanSpan) * float64(byterate))
-    var seekPos: int64 = curPos + offset
-    if seekPos < 0:
-      seekPos = 0
-    elif seekPos > fileSize - 256:
-      seekPos = fileSize - 256
+    # Clamp the absolute estimate before converting it to a byte position.
+    let
+      estimate = float64(curPos) + (seekTime - curTime - scanSpan) * byterate
+      scanFromStart = retry == MaxEstimates
+      seekPos =
+        if scanFromStart or estimate <= 0.0: 0'i64
+        elif estimate >= float64(lastPosition): lastPosition
+        else: int64(estimate)
+    if scanFromStart:
+      # If estimates missed every keyframe, scan once from the first packet.
+      seekTime = target
+    template updateRate(nextTime: float64) =
+      ## Keeps the last usable estimate when timestamps or positions repeat.
+      let
+        timestamp = nextTime
+        delta = timestamp - curTime
+      if delta != 0.0:
+        let rate = float64(seekPos - curPos) / delta
+        if rate > 0.0:
+          byterate = rate
+      curTime = timestamp
     plm_demux_buffer_seek(self, csize_t(seekPos))
     # Scan through all packets up to the seek_time to find the last packet
     # containing an intra frame.
@@ -195,11 +214,11 @@ proc plm_demux_seek*(self: ptr plm_demux_t, time: float64, `type`: cint,
       # seek_time - scan_span.
       # We also adjust the cur_time and byterate values here so the next
       # iteration can be a bit more precise.
-      if packet.pts > seekTime or packet.pts < seekTime - scanSpan:
-        foundPacketWithPts = 1
-        byterate = int64(float64((seekPos - curPos)) / (packet.pts - curTime))
-        curTime = packet.pts
-        break
+      if packet.pts > seekTime or
+        (not scanFromStart and packet.pts < seekTime - scanSpan):
+          foundPacketWithPts = 1
+          updateRate(packet.pts)
+          break
       # If we are still here, it means this packet is in close range to
       # the seek_time. If this is the first packet for this jump position
       # record the PTS. If we later have to back off, when there was no
@@ -233,8 +252,7 @@ proc plm_demux_seek*(self: ptr plm_demux_t, time: float64, `type`: cint,
       scanSpan *= 2.0
       seekTime = firstPacketTime
     elif foundPacketWithPts == 0:
-      byterate = int64(float64((seekPos - curPos)) / (duration - curTime))
-      curTime = duration
+      updateRate(endTime)
   return nil
 
 proc plm_demux_decode*(self: ptr plm_demux_t): ptr plm_packet_t =

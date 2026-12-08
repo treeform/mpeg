@@ -305,6 +305,36 @@ suite "PL_MPEG native API":
     plm_decode(decoder.raw, 0.1)
     check playback.videos > 1
 
+  test "scrubbing forward and backward reaches the selected frames":
+    proc pixels(frame: ptr plm_frame_t): seq[uint8] =
+      ## Copies the picture for comparison after the decoder advances.
+      result = newSeq[uint8](int(frame.width * frame.height) * 3)
+      plm_frame_to_rgb(frame, addr result[0], cint(frame.width * 3))
+
+    let
+      data = readFile(DataPath / "seek.mpg")
+      decoder = newMpeg(data)
+      sequential = newMpeg(data)
+    defer: decoder.close()
+    defer: sequential.close()
+    decoder.audioEnabled = false
+    check decoder.duration > 41.0 / 24.0
+    require plm_decode_video(decoder.raw) != nil
+    var reference: seq[seq[uint8]]
+    while true:
+      let frame = plm_decode_video(sequential.raw)
+      if frame == nil:
+        break
+      reference.add(frame.pixels())
+    require reference.len == 48
+    for index in [41, 0, 25, 5, 41]:
+      let
+        time = float64(index) / 24.0
+        frame = plm_seek_frame(decoder.raw, time, 1)
+      require frame != nil
+      check abs(frame.time - time) < 0.00001
+      check frame.pixels() == reference[index]
+
   test "looping produces video and audio across the end boundary":
     let decoder = openMpeg(DataPath / "stereo.mpg")
     defer: decoder.close()

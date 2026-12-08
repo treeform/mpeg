@@ -38,6 +38,11 @@ ffmpeg([
   "-f", "mpeg", DataPath / "video.mpg"
 ])
 ffmpeg([
+  "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24", "-t", "2",
+  "-c:v", "mpeg1video", "-q:v", "5", "-g", "12", "-bf", "0",
+  "-f", "mpeg", DataPath / "seek.mpg"
+])
+ffmpeg([
   "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24:duration=1",
   "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100:duration=1",
   "-r", "24", "-c:v", "mpeg1video", "-q:v", "3", "-bf", "0",
